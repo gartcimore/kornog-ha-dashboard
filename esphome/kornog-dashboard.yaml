@@ -1,0 +1,248 @@
+substitutions:
+  device_name: kornog-dashboard
+  friendly_name: Kornog Dashboard
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  min_version: 2024.11.0
+  on_boot:
+    - priority: 600
+      then:
+        - light.turn_on:
+            id: lcd_backlight
+            brightness: 80%
+    - priority: -10
+      then:
+        - wait_until:
+            api.connected:
+        - delay: 2s
+        - script.execute: draw_display
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+      CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB: "y"
+      CONFIG_SPIRAM_RODATA: "y"
+      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: "y"
+
+psram:
+  mode: quad
+  speed: 80MHz
+
+packages:
+  wifi: !include common/wifi.yaml
+  base: !include common/base.yaml
+
+# --- Hardware: I2C buses ---
+i2c:
+  - id: bsp_bus
+    sda: GPIO12
+    scl: GPIO11
+  - id: ext_bus
+    sda: GPIO2
+    scl: GPIO1
+    scan: true
+
+# --- Hardware: SPI bus ---
+spi:
+  - id: spi_bus
+    clk_pin: GPIO36
+    mosi_pin: GPIO37
+
+# --- Hardware: External components (M5Stack CoreS3 PMU + IO expander) ---
+external_components:
+  - source: github://m5stack/esphome-yaml/components
+    components: [axp2101, aw9523b]
+    refresh: 0s
+
+axp2101:
+  id: axp2101_pmu
+  i2c_id: bsp_bus
+
+aw9523b:
+  id: aw9523b_hub
+  i2c_id: bsp_bus
+  p0_drive_mode: PUSH_PULL
+
+# --- Hardware: Power rails ---
+output:
+  - platform: axp2101
+    type: range
+    channel: DLDO1
+    id: lcd_backlight_output
+    min_voltage: 2600
+    max_voltage: 3300
+  - platform: axp2101
+    channel: ALDO1
+    voltage: 1800
+  - platform: axp2101
+    channel: ALDO2
+    voltage: 3300
+  - platform: axp2101
+    channel: BLDO1
+    voltage: 2800
+  - platform: axp2101
+    channel: BLDO2
+    voltage: 1500
+
+light:
+  - platform: monochromatic
+    id: lcd_backlight
+    name: "LCD Backlight"
+    output: lcd_backlight_output
+    restore_mode: RESTORE_DEFAULT_ON
+    default_transition_length: 250ms
+
+# --- Hardware: Display (ILI9342 via MIPI SPI, 320x240) ---
+display:
+  - platform: mipi_spi
+    model: M5CORE
+    id: m5cores3_lcd
+    dc_pin: GPIO35
+    reset_pin:
+      aw9523b_id: aw9523b_hub
+      number: 9
+    cs_pin:
+      number: GPIO3
+      ignore_strapping_warning: true
+    data_rate: 40MHz
+    update_interval: never
+    invert_colors: true
+    auto_clear_enabled: false
+
+# --- Hardware: Touchscreen (FT6336 capacitive) ---
+touchscreen:
+  - platform: ft63x6
+    id: touch
+    i2c_id: bsp_bus
+    reset_pin:
+      aw9523b_id: aw9523b_hub
+      number: 0
+    calibration:
+      x_min: 0
+      x_max: 320
+      y_min: 0
+      y_max: 240
+
+# --- Hardware: IO expander switches ---
+switch:
+  - platform: gpio
+    name: "AW RST"
+    pin:
+      aw9523b_id: aw9523b_hub
+      number: 2
+    internal: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: gpio
+    name: "BOOST_EN"
+    pin:
+      aw9523b_id: aw9523b_hub
+      number: 15
+    restore_mode: RESTORE_DEFAULT_ON
+    internal: true
+
+# --- Hardware: Battery sensor ---
+sensor:
+  - platform: axp2101
+    id: axp2101_sensor
+    battery_level:
+      name: "Battery Level"
+    battery_voltage:
+      name: "Battery Voltage"
+
+# --- LVGL Graphics ---
+lvgl:
+  color_depth: 16
+  bg_color: 0x000000
+  border_width: 0
+  outline_width: 0
+  shadow_width: 0
+  text_font: MONTSERRAT_14
+  displays:
+    - m5cores3_lcd
+  touchscreens:
+    - touch
+  page_wrap: true
+
+  style_definitions:
+    - id: card_style
+      bg_color: 0x1E1E1E
+      bg_opa: COVER
+      radius: 8
+      border_width: 0
+      pad_all: 4
+      scrollbar_mode: "off"
+
+  pages:
+    - id: page_home
+      widgets:
+        - obj:
+            width: 320
+            height: 240
+            bg_color: 0x000000
+            border_width: 0
+            pad_all: 4
+            scrollbar_mode: "off"
+            scrollable: false
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              flex_align_main: CENTER
+              flex_align_cross: CENTER
+              pad_row: 8
+            widgets:
+              - label:
+                  id: lbl_title
+                  text: "Kornog Dashboard"
+                  text_font: MONTSERRAT_20
+                  text_color: 0xFFFFFF
+              - label:
+                  id: lbl_time
+                  text: "--:--"
+                  text_font: MONTSERRAT_36
+                  text_color: 0xC0C0C0
+              - label:
+                  id: lbl_status
+                  text: "Connecting..."
+                  text_font: MONTSERRAT_14
+                  text_color: 0x808080
+
+  on_idle:
+    timeout: 120s
+    then:
+      - light.turn_off: lcd_backlight
+  resume_on_input: true
+  on_resume:
+    then:
+      - light.turn_on:
+          id: lcd_backlight
+          brightness: 80%
+
+# --- Scripts ---
+script:
+  - id: draw_display
+    then:
+      - lvgl.label.update:
+          id: lbl_status
+          text: !lambda |-
+            if (!id(touch).is_connected()) return std::string("No WiFi");
+            if (!id(ha_time).now().is_valid()) return std::string("Waiting for HA...");
+            return std::string("Connected");
+
+# --- Time update interval ---
+interval:
+  - interval: 10s
+    then:
+      - lvgl.label.update:
+          id: lbl_time
+          text: !lambda |-
+            auto time = id(ha_time).now();
+            if (!time.is_valid()) return std::string("--:--");
+            return time.strftime("%H:%M");

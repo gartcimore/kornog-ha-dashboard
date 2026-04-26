@@ -1,0 +1,21 @@
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s
+  on_client_connected:
+    - script.execute: draw_display
+  on_client_disconnected:
+    - script.execute: draw_display
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+  level: DEBUG
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
